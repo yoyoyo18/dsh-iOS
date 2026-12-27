@@ -1,0 +1,8 @@
+{
+  "name": "dsh-host-bridge-plus",
+  "version": "0.1.0",
+  "private": true,
+  "description": "additional dsh tools that reach the DSHIOS-Plus capabilities through the app's host bridge",
+  "type": "module",
+  "main": "index.js"
+}

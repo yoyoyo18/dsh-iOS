@@ -1,0 +1,31 @@
+# DSHIOS-Plus agentic profile, applied after dsh-base and dsh-web-app.
+#
+# Installed to /root/.dsh/profiles/agentic/cordis.patch.yml by the patched
+# scripts/build-rootfs.sh (see the DSH_KEEP_TOOLCHAIN / agentic block there).
+#
+# Same sandbox reality as upstream: the whole Linux guest already runs inside
+# the iOS app's sandbox, and the guest kernel has neither Landlock nor
+# bubblewrap, so dsh's per-command sandbox would fail closed
+# (SANDBOX_UNAVAILABLE). Tools therefore run unconfined *inside the guest*.
+#
+# What "agentic" changes versus the web profile is the approval default: for
+# long, supervised autonomous runs the agent stops asking before every
+# command. Switch back to the web profile (guest-ask) for untrusted tasks —
+# presets remain switchable per session.
+- id: sandbox-policy
+  config:
+    mode: danger-full-access
+    workspaceRoot: !!js process.env.DSH_WORKSPACE ?? process.cwd()
+- id: permission
+  config:
+    defaultPreset: agentic
+    presets:
+      agentic:
+        sandbox: danger-full-access
+        approval: never
+      guest-ask:
+        sandbox: danger-full-access
+        approval: ask
+      danger-full-access:
+        sandbox: danger-full-access
+        approval: never

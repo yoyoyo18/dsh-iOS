@@ -1,0 +1,167 @@
+#!/usr/bin/env python3
+"""Applies the DSHIOS-Plus source patches to an assembled upstream tree.
+
+Every patch is idempotent: running it twice changes nothing. A patch that
+cannot find its anchor is a hard error — a silent skip would produce an IPA
+that looks built but is missing the upgrades.
+
+Usage: patch-tree.py <assembled-tree-root>
+"""
+
+import sys
+from pathlib import Path
+
+# --- the individual patches -------------------------------------------------
+# Each entry: (relative path, [(guard substring, old, new, label), ...])
+# A patch is applied only when `guard` is absent and `old` is present.
+
+BOOT = "app/DSHBootCoordinator.m"
+ROOTFS_SH = "scripts/build-rootfs.sh"
+XCCONFIG = "app/AppDSH.xcconfig"
+HOME_PATCH = "rootfs/overlay/usr/local/share/dsh/home.patch.yml"
+SERVE_SH = "rootfs/overlay/usr/local/bin/dsh-serve"
+
+PLUS_IMPORTS = """#import "DSHActivityCapability.h"
+#import "DSHTTSCapability.h"
+#import "DSHHapticCapability.h"
+#import "DSHTimeCapability.h"
+#import "DSHDownloadCapability.h"
+#import "DSHURLFetchCapability.h"
+#import "DSHMailCapability.h"
+#import "DSHClipboardCapability.h"
+#import "DSHOpenURLCapability.h"
+"""
+
+PLUS_INSTALLS = """    [DSHActivityCapability installOn:bridge];
+    [DSHTTSCapability installOn:bridge];
+    [DSHHapticCapability installOn:bridge];
+    [DSHTimeCapability installOn:bridge];
+    [DSHDownloadCapability installOn:bridge];
+    [DSHURLFetchCapability installOn:bridge];
+    [DSHMailCapability installOn:bridge];
+    [DSHClipboardCapability installOn:bridge];
+    [DSHOpenURLCapability installOn:bridge];
+"""
+
+TOOLCHAIN_OLD = "apk del --no-progress nodejs-dev python3 make g++ >/dev/null 2>&1 || true"
+TOOLCHAIN_NEW = (
+    'if [ "${DSH_KEEP_TOOLCHAIN:-0}" = "1" ]; then\n'
+    'echo "[plus] DSH_KEEP_TOOLCHAIN=1: keeping nodejs-dev python3 make g++ for coding"\n'
+    "else\n"
+    'apk del --no-progress nodejs-dev python3 make g++ >/dev/null 2>&1 || true\n'
+    "fi"
+)
+
+AGENTIC_OLD = "install -m 0644 /usr/local/share/dsh/home.patch.yml /root/.dsh/cordis.patch.yml"
+PROFILE_NAMES = ("agentic", "grokbot", "dots-gpt")
+AGENTIC_NEW = (
+    "install -m 0644 /usr/local/share/dsh/home.patch.yml /root/.dsh/cordis.patch.yml\n"
+    "# DSHIOS-Plus: pre-create the extra profiles the same way the web profile is\n"
+    "# pre-created, then drop in their patch layers. The dump-config runs are\n"
+    "# best-effort scaffolding; an unknown profile name only skips the scaffold,\n"
+    "# never fails the build.\n"
+    "mkdir -p " + " ".join(f"/root/.dsh/profiles/{name}" for name in PROFILE_NAMES) + "\n"
+    + "".join(
+        f'node --expose-internals /usr/local/lib/node_modules/@deepseek-ai/dsh/lib/bin.js'
+        f' --profile {name} --dump-config >/dev/null || true\n'
+        for name in PROFILE_NAMES
+    )
+    + "".join(
+        f'install -m 0644 /usr/local/share/dsh/{name}.patch.yml'
+        f' /root/.dsh/profiles/{name}/cordis.patch.yml\n'
+        for name in PROFILE_NAMES
+    )
+)
+
+LDFLAGS_OLD = "-framework PhotosUI -framework Photos"
+LDFLAGS_NEW = "-framework PhotosUI -framework Photos -framework AVFoundation -framework MessageUI"
+
+PLUS_PLUGIN_APPEND = """
+- insert:
+    - id: host-bridge-plus
+      name: /usr/local/lib/dsh-plugins/dsh-host-bridge-plus/index.js
+"""
+
+SERVE_OLD = (
+    "exec node --expose-internals \\\n"
+    "    /usr/local/lib/node_modules/@deepseek-ai/dsh/lib/bin.js \\\n"
+    '    web --host 127.0.0.1 --port "$PORT" "$@"'
+)
+SERVE_NEW = (
+    "# DSHIOS-Plus: an optional active profile, chosen from the guest shell with\n"
+    "#   echo grokbot > /root/.dsh/active-profile      (also: dots-gpt, agentic)\n"
+    "#   : > /root/.dsh/active-profile                 (empty file = back to default)\n"
+    "# The next harness start picks it up, so personas switch without touching\n"
+    "# the app. Unquoted on purpose: the variable expands to zero or two words.\n"
+    'DSH_PROFILE_ARGS=""\n'
+    'if [ -s "$DSH_HOME/active-profile" ]; then\n'
+    '    DSH_ACTIVE_PROFILE="$(head -n 1 "$DSH_HOME/active-profile" | tr -d \'[:space:]\')"\n'
+    '    case "$DSH_ACTIVE_PROFILE" in\n'
+    "        [A-Za-z0-9_-]*) DSH_PROFILE_ARGS=\"--profile $DSH_ACTIVE_PROFILE\" ;;\n"
+    "    esac\n"
+    "fi\n"
+    "exec node --expose-internals \\\n"
+    "    /usr/local/lib/node_modules/@deepseek-ai/dsh/lib/bin.js \\\n"
+    "    $DSH_PROFILE_ARGS \\\n"
+    '    web --host 127.0.0.1 --port "$PORT" "$@"'
+)
+PATCHES = [
+    (BOOT, [
+        ("DSHTTSCapability.h", '#import "DSHActivityCapability.h"', PLUS_IMPORTS, "boot: plus capability imports"),
+        ("DSHTTSCapability installOn", "    [DSHActivityCapability installOn:bridge];", PLUS_INSTALLS, "boot: plus installOn calls"),
+    ]),
+    (ROOTFS_SH, [
+        ("DSH_KEEP_TOOLCHAIN", TOOLCHAIN_OLD, TOOLCHAIN_NEW, "rootfs: keep coding toolchain switch"),
+        ("agentic.patch.yml", AGENTIC_OLD, AGENTIC_NEW, "rootfs: install agentic profile"),
+    ]),
+    (XCCONFIG, [
+        ("AVFoundation", LDFLAGS_OLD, LDFLAGS_NEW, "xcconfig: link AVFoundation + MessageUI"),
+    ]),
+    (HOME_PATCH, [
+        ("host-bridge-plus",
+         "      name: /usr/local/lib/dsh-plugins/dsh-host-bridge/index.js",
+         "      name: /usr/local/lib/dsh-plugins/dsh-host-bridge/index.js" + PLUS_PLUGIN_APPEND,
+         "home patch: load plus plugin"),
+    ]),
+    (SERVE_SH, [
+        ("active-profile", SERVE_OLD, SERVE_NEW, "dsh-serve: active-profile switch"),
+    ]),
+]
+
+
+def apply_patches(root: Path) -> int:
+    applied = 0
+    for rel, steps in PATCHES:
+        path = root / rel
+        if not path.exists():
+            raise SystemExit(f"ERROR: expected upstream file missing: {rel}")
+        text = path.read_text(encoding="utf-8")
+        changed = False
+        for guard, old, new, label in steps:
+            if guard in text:
+                print(f"  skip  {label} (already applied)")
+                continue
+            if old not in text:
+                raise SystemExit(f"ERROR: anchor not found for {label!r} in {rel}")
+            text = text.replace(old, new, 1)
+            applied += 1
+            changed = True
+            print(f"  apply {label}")
+        if changed:
+            path.write_text(text, encoding="utf-8")
+    return applied
+
+
+def main() -> None:
+    if len(sys.argv) != 2:
+        raise SystemExit("usage: patch-tree.py <assembled-tree-root>")
+    root = Path(sys.argv[1]).resolve()
+    if not (root / "DSH.xcodeproj").exists() and not (root / "app").exists():
+        raise SystemExit(f"ERROR: {root} does not look like a dsh-ios tree")
+    print(f"Patching DSHIOS-Plus tree at {root}")
+    count = apply_patches(root)
+    print(f"ok: {count} patch step(s) applied")
+
+
+if __name__ == "__main__":
+    main()
