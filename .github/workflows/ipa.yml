@@ -16,7 +16,7 @@ permissions:
 jobs:
   ipa:
     name: Assemble + archive unsigned IPA
-    runs-on: macos-14
+    runs-on: macos-15
     timeout-minutes: 55
     env:
       DSH_KEEP_TOOLCHAIN: "1"   # keep python3/make/g++ in the guest image
@@ -97,7 +97,7 @@ jobs:
 
   simulator-smoke:
     name: Xcode simulator smoke test
-    runs-on: macos-14
+    runs-on: macos-15
     timeout-minutes: 55
     env:
       DSH_KEEP_TOOLCHAIN: "1"
