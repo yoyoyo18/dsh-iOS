@@ -1,0 +1,11 @@
+# Local build artifacts (see docs/BUILD.md and README "Local build")
+dsh/
+build/
+*.ipa
+
+# macOS
+.DS_Store
+
+# Python
+__pycache__/
+*.pyc
