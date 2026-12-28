@@ -1,0 +1,155 @@
+name: Build unsigned IPA
+
+# Runs on every push to main and on demand. The IPA job publishes the build to
+# both the workflow artifacts and a GitHub Release (tags v0.1.0-run.N), so the
+# download survives longer than the 90-day artifact retention. The simulator
+# job is the "Xcode emulator" check: it builds DSH for iOS Simulator, boots a
+# real simulator, installs and launches the app, and uploads a screenshot.
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  ipa:
+    name: Assemble + archive unsigned IPA
+    runs-on: macos-14
+    timeout-minutes: 55
+    env:
+      DSH_KEEP_TOOLCHAIN: "1"   # keep python3/make/g++ in the guest image
+    steps:
+      - name: Check out DSHIOS-Plus
+        uses: actions/checkout@v4
+
+      - name: Install emulator toolchain (lld, meson, ninja) + xcodeproj gem
+        run: |
+          brew install lld meson ninja
+          gem install xcodeproj --no-document
+          echo "/opt/homebrew/opt/lld/bin" >> "$GITHUB_PATH"
+
+      - name: Assemble upstream + Plus overlay
+        run: bash scripts/assemble.sh "$GITHUB_WORKSPACE/dsh"
+
+      - name: Build the iSH-ARM64 emulator
+        run: make -C dsh emulator
+
+      - name: Build the Alpine guest rootfs
+        run: make -C dsh rootfs
+
+      - name: Generate the Xcode project
+        run: make -C dsh project
+
+      - name: Archive the app (unsigned)
+        run: |
+          xcodebuild -project dsh/DSH.xcodeproj -scheme DSH \
+            -configuration Release \
+            -destination 'generic/platform=iOS' \
+            -archivePath build/DSH.xcarchive archive \
+            CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY="" DSH_DEVELOPMENT_TEAM=
+
+      - name: Package the IPA
+        run: |
+          mkdir -p build/Payload
+          cp -R build/DSH.xcarchive/Products/Applications/*.app build/Payload/
+          (cd build && zip -qry DSHIOS-Plus-unsigned.ipa Payload)
+          ls -lh build/DSHIOS-Plus-unsigned.ipa
+
+      - name: Upload workflow artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: DSHIOS-Plus-unsigned-ipa
+          path: build/DSHIOS-Plus-unsigned.ipa
+          if-no-files-found: error
+
+      - name: Publish to GitHub Releases
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          TAG="v0.1.0-run.${{ github.run_number }}"
+          cat > build/release-notes.md <<'NOTES'
+          DSHIOS-Plus — unsigned IPA, built by GitHub Actions from
+          everettjf/dsh-ios + the Plus overlay (this repository's `overlay/`).
+
+          **This IPA is unsigned.** Install it with Sideloadly / AltStore /
+          SideStore, or re-sign it first — see `docs/BUILD.md` for the options
+          and the Developer Mode requirement (iOS 16+).
+
+          What is inside:
+          - Plus capabilities: speak aloud (TTS), haptics, device clock,
+            download files, fetch URLs, mail drafts, clipboard read/write,
+            open http(s)/mailto links
+          - Plus guest tools: `tts_speak`, `haptic`, `device_time`,
+            `download_file`, `url_fetch`, `mail_compose`, `clipboard`,
+            `open_url`, `editor_setup`
+          - Profiles: `agentic` (no per-command approval), and the personas
+            `grokbot` / `dots-gpt` (switch with
+            `echo grokbot > /root/.dsh/active-profile` in the guest)
+          - Coding toolchain kept in the image (`DSH_KEEP_TOOLCHAIN=1`)
+          NOTES
+          gh release create "$TAG" build/DSHIOS-Plus-unsigned.ipa \
+            --title "DSHIOS-Plus unsigned IPA ($TAG)" \
+            --notes-file build/release-notes.md
+
+  simulator-smoke:
+    name: Xcode simulator smoke test
+    runs-on: macos-14
+    timeout-minutes: 55
+    env:
+      DSH_KEEP_TOOLCHAIN: "1"
+    steps:
+      - name: Check out DSHIOS-Plus
+        uses: actions/checkout@v4
+
+      - name: Install emulator toolchain (lld, meson, ninja) + xcodeproj gem
+        run: |
+          brew install lld meson ninja
+          gem install xcodeproj --no-document
+          echo "/opt/homebrew/opt/lld/bin" >> "$GITHUB_PATH"
+
+      - name: Assemble upstream + Plus overlay
+        run: bash scripts/assemble.sh "$GITHUB_WORKSPACE/dsh"
+
+      - name: Build the iSH-ARM64 emulator and guest rootfs
+        run: make -C dsh emulator rootfs
+
+      - name: Generate the Xcode project
+        run: make -C dsh project
+
+      - name: Build the app for iOS Simulator
+        run: |
+          xcodebuild -project dsh/DSH.xcodeproj -scheme DSH \
+            -configuration Release \
+            -destination 'generic/platform=iOS Simulator' \
+            -derivedDataPath build/sim-dd build \
+            CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO
+
+      - name: Boot a simulator, install and launch DSH
+        run: |
+          SIM="$(cd dsh && scripts/pick-simulator.sh)"
+          echo "Using simulator: $SIM"
+          xcrun simctl boot "$SIM" 2>/dev/null || true
+          APP="$(ls build/sim-dd/Build/Products/Release-iphonesimulator/*.app | head -n 1)"
+          echo "App bundle: $APP"
+          BID="$(plutil -extract CFBundleIdentifier raw "$APP/Info.plist")"
+          echo "Bundle id: $BID"
+          xcrun simctl install "$SIM" "$APP"
+          xcrun simctl launch "$SIM" "$BID"
+          # Give the app time to import the rootfs and reach its UI, then
+          # capture proof of life before shutting the simulator down.
+          sleep 45
+          xcrun simctl io "$SIM" screenshot build/simulator-screenshot.png || true
+          xcrun simctl terminate "$SIM" "$BID" 2>/dev/null || true
+          xcrun simctl shutdown "$SIM" 2>/dev/null || true
+          test -f build/simulator-screenshot.png && echo "smoke test ok: DSH launched on $SIM"
+
+      - name: Upload screenshot
+        uses: actions/upload-artifact@v4
+        with:
+          name: simulator-smoke-screenshot
+          path: build/simulator-screenshot.png
+          if-no-files-found: warn
