@@ -16,6 +16,30 @@ DEST="${1:?usage: assemble.sh <destination-directory>}"
 UPSTREAM_URL="${UPSTREAM_URL:-https://github.com/everettjf/dsh-ios.git}"
 UPSTREAM_REF="${UPSTREAM_REF:-}"          # empty = upstream default branch
 
+# --- Build-tool bootstrap ------------------------------------------------------
+# The upstream tree needs a few Homebrew packages. CI installs lld/meson/ninja
+# via the workflow, but assemble.sh should make any machine ready to build, so
+# install anything that is still missing. libarchive is the sneaky one: iSH's
+# meson.build only defines the fakefsify target when libarchive is found, so
+# without it `make emulator` succeeds while `make rootfs` dies instantly on the
+# "[ -x tools/fakefsify ]" sanity check. Upstream never sees this (the author's
+# Mac has libarchive brewed and upstream ships no CI).
+if command -v brew >/dev/null 2>&1; then
+    MISSING=()
+    command -v ld.lld >/dev/null 2>&1 || MISSING+=(lld)
+    command -v meson >/dev/null 2>&1 || MISSING+=(meson)
+    command -v ninja >/dev/null 2>&1 || MISSING+=(ninja)
+    if [ ! -d /opt/homebrew/opt/libarchive/lib ] && [ ! -d /usr/local/opt/libarchive/lib ]; then
+        MISSING+=(libarchive)
+    fi
+    if [ ${#MISSING[@]} -gt 0 ]; then
+        echo "==> Installing missing build tools via Homebrew: ${MISSING[*]}"
+        brew install "${MISSING[@]}"
+    else
+        echo "==> Build tools already present (lld, meson, ninja, libarchive)"
+    fi
+fi
+
 if [ -e "$DEST/.git" ] && [ -n "${DSH_KEEP_ASSEMBLED:-}" ]; then
     echo "==> Upstream tree already assembled at $DEST — reusing (DSH_KEEP_ASSEMBLED=1)"
 else
