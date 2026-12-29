@@ -20,6 +20,7 @@ ROOTFS_SH = "scripts/build-rootfs.sh"
 XCCONFIG = "app/AppDSH.xcconfig"
 HOME_PATCH = "rootfs/overlay/usr/local/share/dsh/home.patch.yml"
 SERVE_SH = "rootfs/overlay/usr/local/bin/dsh-serve"
+TOOLS_MESON = "ish-arm64/tools/meson.build"
 
 PLUS_IMPORTS = """#import "DSHActivityCapability.h"
 #import "DSHTTSCapability.h"
@@ -48,7 +49,7 @@ TOOLCHAIN_NEW = (
     'if [ "${DSH_KEEP_TOOLCHAIN:-0}" = "1" ]; then\n'
     'echo "[plus] DSH_KEEP_TOOLCHAIN=1: keeping nodejs-dev python3 make g++ for coding"\n'
     "else\n"
-    'apk del --no-progress nodejs-dev python3 make g++ >/dev/null 2>&1 || true\n'
+    "apk del --no-progress nodejs-dev python3 make g++ >/dev/null 2>&1 || true\n"
     "fi"
 )
 
@@ -105,6 +106,65 @@ SERVE_NEW = (
     "    $DSH_PROFILE_ARGS \\\n"
     '    web --host 127.0.0.1 --port "$PORT" "$@"'
 )
+
+# Upstream's fakefsify target cannot link from a fresh build: fs/fake-db.c
+# calls printk/die (declared in debug.h, defined in kernel/log.c), but the
+# fakefsify executable links only libfakefs + libarchive — kernel/log.c lives
+# in libish and itself drags in kernel-only symbols. So `ninja` fails with
+# undefined ish_printk/die exactly when libarchive IS present (the target is
+# otherwise skipped, which made `make rootfs` die on its sanity check). A tiny
+# standalone stub keeps the CLI tool linkable without touching libish.
+STUB_REL = "ish-arm64/tools/plus-log-stub.c"
+STUB_CONTENT = """// DSHIOS-Plus: standalone definitions of the logging symbols that fs/fake-db.c
+// needs, for the fakefsify/unfakefsify CLI tools only. Upstream links them from
+// kernel/log.c via libish; that library is not part of the fakefsify link and
+// cannot be pulled in standalone (kernel/log.c references fifo/user symbols).
+#include <stdarg.h>
+#include <stdio.h>
+#include <stdlib.h>
+
+void ish_vprintk(const char *msg, va_list args) {
+    vfprintf(stderr, msg, args);
+    fputc('\\n', stderr);
+}
+
+void ish_printk(const char *msg, ...) {
+    va_list ap;
+    va_start(ap, msg);
+    ish_vprintk(msg, ap);
+    va_end(ap);
+}
+
+void (*die_handler)(const char *msg) = NULL;
+
+void die(const char *msg, ...) {
+    va_list ap;
+    va_start(ap, msg);
+    vfprintf(stderr, msg, ap);
+    va_end(ap);
+    fputc('\\n', stderr);
+    abort();
+}
+"""
+
+FAKEFSIFY_OLD = (
+    "fakefsify_src = [\n"
+    "        'fakefsify.c',\n"
+    "        'fakefs.c',\n"
+    "        '../util/fchdir.c',\n"
+    "    ]"
+)
+FAKEFSIFY_NEW = (
+    "fakefsify_src = [\n"
+    "        'fakefsify.c',\n"
+    "        'fakefs.c',\n"
+    "        '../util/fchdir.c',\n"
+    "        # DSHIOS-Plus: fake-db.c needs printk/die; the stub above provides\n"
+    "        # them so the CLI tool links on a fresh build (see plus-log-stub.c).\n"
+    "        'plus-log-stub.c',\n"
+    "    ]"
+)
+
 PATCHES = [
     (BOOT, [
         ("DSHTTSCapability.h", '#import "DSHActivityCapability.h"', PLUS_IMPORTS, "boot: plus capability imports"),
@@ -126,7 +186,20 @@ PATCHES = [
     (SERVE_SH, [
         ("active-profile", SERVE_OLD, SERVE_NEW, "dsh-serve: active-profile switch"),
     ]),
+    (TOOLS_MESON, [
+        ("plus-log-stub", FAKEFSIFY_OLD, FAKEFSIFY_NEW, "tools: linkable fakefsify (log stub)"),
+    ]),
 ]
+
+
+def write_log_stub(root: Path) -> None:
+    """Drops plus-log-stub.c next to tools/meson.build (idempotent)."""
+    path = root / STUB_REL
+    if path.exists():
+        print("  skip  plus log stub (already present)")
+        return
+    path.write_text(STUB_CONTENT, encoding="utf-8")
+    print(f"  write {STUB_REL}")
 
 
 def apply_patches(root: Path) -> int:
@@ -159,6 +232,7 @@ def main() -> None:
     if not (root / "DSH.xcodeproj").exists() and not (root / "app").exists():
         raise SystemExit(f"ERROR: {root} does not look like a dsh-ios tree")
     print(f"Patching DSHIOS-Plus tree at {root}")
+    write_log_stub(root)
     count = apply_patches(root)
     print(f"ok: {count} patch step(s) applied")
 
