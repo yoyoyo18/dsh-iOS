@@ -1,0 +1,92 @@
+=== DSHIOS-Plus rootfs diagnostic dump ===
+date: 2026-12-30T20:16:49Z
+uname: Darwin sat12-dp146-bedf1e88-31db-440c-8caa-dbace23a0d2e-E2363D767EBE.local 24.6.0 Darwin Kernel Version 24.6.0: Sun Oct 11 23:44:11 PDT 2026; root:xnu-11417.140.69.713.47~2/RELEASE_ARM64_VMAPPLE arm64
+ISH_BUILD: /Users/runner/work/dsh-iOS/dsh-iOS/dsh/ish-arm64/build-arm64-release
+-rwxr-xr-x  1 runner  staff  745424 Dec 30 20:16 /Users/runner/work/dsh-iOS/dsh-iOS/dsh/ish-arm64/build-arm64-release/ish
+-rwxr-xr-x  1 runner  staff   57000 Dec 30 20:16 /Users/runner/work/dsh-iOS/dsh-iOS/dsh/ish-arm64/build-arm64-release/tools/fakefsify
+DSH_VERSION: 0.1.0-rc.7
+
+--- alpine download + fakefsify log (full) ---
+  % Total    % Received % Xferd  Average Speed   Time    Time     Time  Current
+                                 Dload  Upload   Total   Spent    Left  Speed
+  0     0    0     0    0     0      0      0 --:--:-- --:--:-- --:--:--     0100 3761k  100 3761k    0     0  25.3M      0 --:--:-- --:--:-- --:--:-- 25.3M
+
+--- host npm staging log (full) ---
+npm warn deprecated node-domexception@1.0.0: Use your platform's native DOMException instead
+
+added 534 packages in 8s
+
+--- guest log (full) ---
+
+=== HOST CRASH: signal 5 ===
+fault addr: 0x1869d6eb0
+pc:  0x1869d6eb0
+lr:  0x1869d6eb0
+sp:  0x16d384d80
+x0:  0x1869dfed5
+x1:  0x0
+x2:  0xffffffffffffffe5
+x7:  0x1cbc00
+x28: 0xefff8dc0
+0   ish                                 0x0000000102a761f0 crash_handler + 460
+1   libsystem_platform.dylib            0x0000000186b096a4 _sigtramp + 56
+2   libsystem_c.dylib                   0x00000001869d6eb0 __chk_fail_overflow + 24
+3   libsystem_c.dylib                   0x000000018696d850 stpcpy + 0
+4   ish                                 0x0000000102a84a9c sys_uname + 196
+5   ish                                 0x0000000102a78a70 handle_interrupt + 6672
+6   ish                                 0x0000000102a7d4c0 task_run_current + 276
+7   ish                                 0x0000000102a75e64 main + 3532
+8   dyld                                0x000000018672eb98 start + 6076
+
+--- guest tar log (full) ---
+(none)
+
+--- stage listing ---
+total 728
+drwxr-xr-x    5 runner  staff     160 Dec 30 20:16 .
+drwxr-xr-x    8 runner  staff     256 Dec 30 20:16 ..
+drwxr-xr-x  259 runner  staff    8288 Dec 30 20:16 node_modules
+-rw-r--r--    1 runner  staff  366487 Dec 30 20:16 package-lock.json
+-rw-r--r--    1 runner  staff     236 Dec 30 20:16 package.json
+--- stage/node_modules (top entries) ---
+@anthropic-ai
+@aws
+@aws-crypto
+@aws-sdk
+@babel
+@deepseek-ai
+@earendil-works
+@emnapi
+@google
+@hono
+@img
+@joplin
+@koromix
+@mistralai
+@mixmark-io
+@modelcontextprotocol
+@opentelemetry
+@protobufjs
+@shikijs
+@smithy
+@standard-schema
+@tanstack
+@types
+@ungap
+@vscode
+accepts
+agent-base
+ajv
+ajv-formats
+anser
+
+--- rootfs-work listing ---
+total 7552
+drwxr-xr-x  8 runner  staff      256 Dec 30 20:16 .
+drwxr-xr-x  3 runner  staff       96 Dec 30 20:16 ..
+-rw-r--r--  1 runner  staff      317 Dec 30 20:16 alpine-fakefs.log
+-rw-r--r--  1 runner  staff  3851686 Dec 30 20:16 alpine-minirootfs-3.21.0-aarch64.tar.gz
+drwxr-xr-x  6 runner  staff      192 Dec 30 20:16 fakefs
+-rw-r--r--  1 runner  staff      875 Dec 30 20:16 guest-out.log
+-rw-r--r--  1 runner  staff      119 Dec 30 20:16 host-npm.log
+drwxr-xr-x  5 runner  staff      160 Dec 30 20:16 stage
