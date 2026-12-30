@@ -202,6 +202,9 @@ plus_dump_diag() {
         ls -l "$ISH_BUILD/ish" "$ISH_BUILD/tools/fakefsify" 2>&1
         echo "DSH_VERSION: ${DSH_VERSION}"
         echo
+        echo "--- alpine download + fakefsify log (full) ---"
+        cat "${WORK}/alpine-fakefs.log" 2>/dev/null || echo "(none)"
+        echo
         echo "--- host npm staging log (full) ---"
         cat "${WORK}/host-npm.log" 2>/dev/null || echo "(none)"
         echo
@@ -225,12 +228,22 @@ plus_push_diag() {
     [ -s "$PLUS_DIAG_LOG" ] || return 0
     (
         cd "$GITHUB_WORKSPACE" || exit 0
+        # The ci-diag branch advances independently of main (one commit per
+        # dump), so pushing plain HEAD is a non-fast-forward and gets rejected
+        # (run #10's dump was silently lost exactly this way). Instead: fetch
+        # the branch, detach onto its tip, commit there, push fast-forward.
+        # --force stays as the last-resort guarantee that the dump lands even
+        # if the branch diverged unexpectedly.
+        git fetch -q origin ci-diag 2>/dev/null || true
+        if git rev-parse -q --verify FETCH_HEAD >/dev/null 2>&1; then
+            git checkout -q --detach FETCH_HEAD 2>/dev/null || true
+        fi
         mkdir -p ci-diags
         cp "$PLUS_DIAG_LOG" "ci-diags/run-${GITHUB_RUN_NUMBER}.log" || exit 0
         git add ci-diags >/dev/null 2>&1 || exit 0
         git -c user.name=plus-ci-bot -c user.email=plus-ci-bot@users.noreply.github.com \\
             commit -q -m "ci diag (auto): rootfs failure output from run ${GITHUB_RUN_NUMBER}" || exit 0
-        git push -q origin "HEAD:refs/heads/ci-diag" >/dev/null 2>&1 || true
+        git push -q --force origin "HEAD:refs/heads/ci-diag" >/dev/null 2>&1 || true
     ) || true
 }
 trap 'rc=$?; if [ "$rc" -ne 0 ]; then plus_dump_diag; plus_push_diag; fi' EXIT"""
@@ -250,6 +263,57 @@ NPM_NEW = (
     '| tee "${WORK}/host-npm.log" | tail -3'
 )
 
+# Runs #8/#9/#10 all died 14-25s into the rootfs step, in the network-heavy
+# early region (alpine CDN fetch -> fakefsify unpack -> npm staging), each at
+# a different second — a transient, not a deterministic bug (the deterministic
+# failures of earlier runs reproduced identically every time). Every step in
+# that window was one-shot under `set -euo pipefail`. Retry the flaky ones and
+# capture the early phase into a log the dump can show.
+ALPINE_OLD = (
+    'log "Alpine minirootfs"\n'
+    '[ -f "$ALPINE_TARBALL" ] || curl -fsSL -o "$ALPINE_TARBALL" "$ALPINE_URL"\n'
+    '\n'
+    'log "Create fakefs"\n'
+    'rm -rf fakefs\n'
+    '"$ISH_BUILD/tools/fakefsify" "$ALPINE_TARBALL" fakefs'
+)
+ALPINE_NEW = (
+    'log "Alpine minirootfs"\n'
+    '# DSHIOS-Plus: the alpine CDN and the fakefsify unpack sit in the same\n'
+    '# 14-25s window where runs #8/#9/#10 died without leaving a trace, so\n'
+    '# retry the fetch and capture this whole early phase into a log the\n'
+    '# failure dump can show.\n'
+    '[ -f "$ALPINE_TARBALL" ] || curl -fSL --retry 5 --retry-delay 4 --retry-all-errors \\\n'
+    '    -o "$ALPINE_TARBALL" "$ALPINE_URL" 2>&1 | tee "${WORK}/alpine-fakefs.log"\n'
+    '\n'
+    'log "Create fakefs"\n'
+    'rm -rf fakefs\n'
+    '"$ISH_BUILD/tools/fakefsify" "$ALPINE_TARBALL" fakefs 2>&1 | tee -a "${WORK}/alpine-fakefs.log"'
+)
+
+APK1_OLD = (
+    'apk update >/dev/null\n'
+    'apk add --no-progress nodejs npm nodejs-dev python3 make g++ bash git curl openssh-client ca-certificates 2>&1 | tail -1'
+)
+APK1_NEW = (
+    '# DSHIOS-Plus: iSH networking occasionally drops connections; retry apk\n'
+    '# instead of letting a single hiccup kill the whole build, and make an\n'
+    '# exhausted retry actually fail the phase (tail no longer masks it).\n'
+    'apk_retry() { for attempt in 1 2 3; do if apk "$@"; then return 0; fi;\n'
+    'echo "[guest] apk $* failed (attempt $attempt/3), retrying"; sleep 3; done; return 1; }\n'
+    'apk_retry update >/dev/null\n'
+    'apk_retry add --no-progress nodejs npm nodejs-dev python3 make g++ bash git curl openssh-client ca-certificates >/tmp/apk-add.log 2>&1 || { cat /tmp/apk-add.log; exit 1; }\n'
+    'tail -1 /tmp/apk-add.log'
+)
+
+APK3_OLD = 'apk add --no-progress libstdc++ libgcc >/dev/null'
+APK3_NEW = (
+    '# DSHIOS-Plus: same retry treatment as the phase-1 apk bootstrap.\n'
+    'libpkg_retry() { for attempt in 1 2 3; do if apk add --no-progress libstdc++ libgcc >/dev/null; then return 0; fi;\n'
+    'echo "[guest] apk add libstdc++ failed (attempt $attempt/3), retrying"; sleep 3; done; return 1; }\n'
+    'libpkg_retry'
+)
+
 PATCHES = [
     (BOOT, [
         ("DSHTTSCapability.h", '#import "DSHActivityCapability.h"', PLUS_IMPORTS, "boot: plus capability imports"),
@@ -260,6 +324,9 @@ PATCHES = [
         ('tee "${WORK}/guest-out.log"', ISH_OLD, ISH_NEW, "rootfs: tee guest phase output"),
         ('tee "${WORK}/guest-tar.log"', TAR_OLD, TAR_NEW, "rootfs: tee guest tar output"),
         ('tee "${WORK}/host-npm.log"', NPM_OLD, NPM_NEW, "rootfs: tee npm staging output"),
+        ('--retry-all-errors', ALPINE_OLD, ALPINE_NEW, "rootfs: retry alpine fetch + capture early phase"),
+        ('apk_retry', APK1_OLD, APK1_NEW, "rootfs: retry guest apk bootstrap"),
+        ('libpkg_retry', APK3_OLD, APK3_NEW, "rootfs: retry guest runtime libs install"),
         ("DSH_KEEP_TOOLCHAIN", TOOLCHAIN_OLD, TOOLCHAIN_NEW, "rootfs: keep coding toolchain switch"),
         ("agentic.patch.yml", AGENTIC_OLD, AGENTIC_NEW, "rootfs: install agentic profile"),
     ]),
