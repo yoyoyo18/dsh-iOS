@@ -1,0 +1,24 @@
+=== DSHIOS-Plus rootfs diagnostic dump ===
+date: 2026-12-30T11:34:58Z
+uname: Darwin iad20-eo1209-4b0f8bfd-92c5-4f61-82b8-927bf2a0e907-CE3D535159BF.local 24.6.0 Darwin Kernel Version 24.6.0: Sun Oct 11 23:44:11 PDT 2026; root:xnu-11417.140.69.713.47~2/RELEASE_ARM64_VMAPPLE arm64
+ISH_BUILD: /Users/runner/work/dsh-iOS/dsh-iOS/dsh/ish-arm64/build-arm64-release
+-rwxr-xr-x  1 runner  staff  745424 Dec 30 11:34 /Users/runner/work/dsh-iOS/dsh-iOS/dsh/ish-arm64/build-arm64-release/ish
+-rwxr-xr-x  1 runner  staff   57000 Dec 30 11:34 /Users/runner/work/dsh-iOS/dsh-iOS/dsh/ish-arm64/build-arm64-release/tools/fakefsify
+DSH_VERSION: 0.1.0-rc.7
+
+--- host npm staging log (full) ---
+(none)
+
+--- guest log (full) ---
+(none)
+
+--- guest tar log (full) ---
+(none)
+
+--- rootfs-work listing ---
+total 7528
+drwxr-xr-x  5 runner  staff      160 Dec 30 11:34 .
+drwxr-xr-x  3 runner  staff       96 Dec 30 11:34 ..
+-rw-r--r--  1 runner  staff  3851686 Dec 30 11:34 alpine-minirootfs-3.21.0-aarch64.tar.gz
+drwxr-xr-x  6 runner  staff      192 Dec 30 11:34 fakefs
+drwxr-xr-x  5 runner  staff      160 Dec 30 11:34 stage
