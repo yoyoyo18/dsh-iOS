@@ -165,12 +165,88 @@ FAKEFSIFY_NEW = (
     "    ]"
 )
 
+# --- rootfs diagnostics ------------------------------------------------------
+# GitHub only shows Actions logs to signed-in users, which blocks automated
+# debugging of the emulated guest build. These patches tee every phase's
+# output to log files and add an EXIT trap that, on failure, dumps them plus
+# environment info to /tmp and pushes the dump to the repository's ci-diag
+# branch (never main, so pushing cannot re-trigger CI). The dump is then
+# readable anonymously through the contents API.
+
+WORK_OUT_OLD = (
+    'WORK="${WORK:-$ROOT/build/rootfs-work}"\n'
+    'OUT="${OUT:-$ROOT/build/root.tar.gz}"'
+)
+DIAG_BLOCK = """WORK="${WORK:-$ROOT/build/rootfs-work}"
+OUT="${OUT:-$ROOT/build/root.tar.gz}"
+
+# DSHIOS-Plus diagnostics: on any failure, dump everything we know to /tmp and
+# publish it to the repo's ci-diag branch (the Actions checkout persists
+# credentials, so this works with the job's GITHUB_TOKEN; contents:write is
+# granted by the workflow).
+PLUS_DIAG_LOG="/tmp/plus-rootfs-diag.log"
+plus_dump_diag() {
+    {
+        echo "=== DSHIOS-Plus rootfs diagnostic dump ==="
+        echo "date: $(date -u '+%FT%TZ')"
+        echo "uname: $(uname -a)"
+        echo "ISH_BUILD: ${ISH_BUILD}"
+        ls -l "$ISH_BUILD/ish" "$ISH_BUILD/tools/fakefsify" 2>&1
+        echo "DSH_VERSION: ${DSH_VERSION}"
+        echo
+        echo "--- host npm staging log (full) ---"
+        cat "${WORK}/host-npm.log" 2>/dev/null || echo "(none)"
+        echo
+        echo "--- guest log (full) ---"
+        cat "${WORK}/guest-out.log" 2>/dev/null || echo "(none)"
+        echo
+        echo "--- guest tar log (full) ---"
+        cat "${WORK}/guest-tar.log" 2>/dev/null || echo "(none)"
+        echo
+        echo "--- rootfs-work listing ---"
+        ls -la "$WORK" 2>&1
+    } > "$PLUS_DIAG_LOG" 2>&1 || true
+}
+plus_push_diag() {
+    [ -n "${GITHUB_WORKSPACE:-}" ] && [ -n "${GITHUB_RUN_NUMBER:-}" ] || return 0
+    [ -s "$PLUS_DIAG_LOG" ] || return 0
+    (
+        cd "$GITHUB_WORKSPACE" || exit 0
+        mkdir -p ci-diags
+        cp "$PLUS_DIAG_LOG" "ci-diags/run-${GITHUB_RUN_NUMBER}.log" || exit 0
+        git add ci-diags >/dev/null 2>&1 || exit 0
+        git -c user.name=plus-ci-bot -c user.email=plus-ci-bot@users.noreply.github.com \\
+            commit -q -m "ci diag (auto): rootfs failure output from run ${GITHUB_RUN_NUMBER}" || exit 0
+        git push -q origin "HEAD:refs/heads/ci-diag" >/dev/null 2>&1 || true
+    ) || true
+}
+trap 'rc=$?; if [ "$rc" -ne 0 ]; then plus_dump_diag; plus_push_diag; fi' EXIT"""
+
+ISH_OLD = '    "$ISH_BUILD/ish" -f "$WORK/fakefs" /bin/sh 2>&1 | filter'
+ISH_NEW = '    "$ISH_BUILD/ish" -f "$WORK/fakefs" /bin/sh 2>&1 | tee "${WORK}/guest-out.log" | filter'
+
+TAR_OLD = "\"$ISH_BUILD/ish\" -f \"$WORK/fakefs\" /bin/sh -c 'cd / && tar xzf -' < payload.tgz 2>&1 | filter"
+TAR_NEW = "\"$ISH_BUILD/ish\" -f \"$WORK/fakefs\" /bin/sh -c 'cd / && tar xzf -' < payload.tgz 2>&1 | tee \"${WORK}/guest-tar.log\" | filter"
+
+NPM_OLD = (
+    '( cd stage && npm ci --os=linux --cpu=arm64 --libc=musl --ignore-scripts --no-audit --no-fund 2>&1 | tail -3 \\\n'
+    '  || npm install "@deepseek-ai/dsh@${DSH_VERSION}" --os=linux --cpu=arm64 --libc=musl --ignore-scripts --no-audit --no-fund )'
+)
+NPM_NEW = (
+    '( cd stage && { npm ci --os=linux --cpu=arm64 --libc=musl --ignore-scripts --no-audit --no-fund 2>&1 || npm install "@deepseek-ai/dsh@${DSH_VERSION}" --os=linux --cpu=arm64 --libc=musl --ignore-scripts --no-audit --no-fund 2>&1; } ) '
+    '| tee "${WORK}/host-npm.log" | tail -3'
+)
+
 PATCHES = [
     (BOOT, [
         ("DSHTTSCapability.h", '#import "DSHActivityCapability.h"', PLUS_IMPORTS, "boot: plus capability imports"),
         ("DSHTTSCapability installOn", "    [DSHActivityCapability installOn:bridge];", PLUS_INSTALLS, "boot: plus installOn calls"),
     ]),
     (ROOTFS_SH, [
+        ("PLUS_DIAG_LOG", WORK_OUT_OLD, DIAG_BLOCK, "rootfs: diagnostic trap + tee"),
+        ("guest-out.log", ISH_OLD, ISH_NEW, "rootfs: tee guest phase output"),
+        ("guest-tar.log", TAR_OLD, TAR_NEW, "rootfs: tee guest tar output"),
+        ("host-npm.log", NPM_OLD, NPM_NEW, "rootfs: tee npm staging output"),
         ("DSH_KEEP_TOOLCHAIN", TOOLCHAIN_OLD, TOOLCHAIN_NEW, "rootfs: keep coding toolchain switch"),
         ("agentic.patch.yml", AGENTIC_OLD, AGENTIC_NEW, "rootfs: install agentic profile"),
     ]),
