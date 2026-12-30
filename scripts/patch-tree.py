@@ -14,6 +14,10 @@ from pathlib import Path
 # --- the individual patches -------------------------------------------------
 # Each entry: (relative path, [(guard substring, old, new, label), ...])
 # A patch is applied only when `guard` is absent and `old` is present.
+# GUARD RULE: the guard must not be a substring of any text another patch in
+# the same file inserts — the diagnostic trap block below mentions the same
+# log filenames (in `cat` lines), so the tee patches guard on their distinct
+# `| tee "${WORK}/..."` lines instead of the bare filenames.
 
 BOOT = "app/DSHBootCoordinator.m"
 ROOTFS_SH = "scripts/build-rootfs.sh"
@@ -172,6 +176,10 @@ FAKEFSIFY_NEW = (
 # environment info to /tmp and pushes the dump to the repository's ci-diag
 # branch (never main, so pushing cannot re-trigger CI). The dump is then
 # readable anonymously through the contents API.
+#
+# NOTE on guards: the trap block below `cat`s the same log filenames the tee
+# patches write, so the tee patches guard on their full `| tee "${WORK}/..."`
+# lines — a substring the trap block never contains.
 
 WORK_OUT_OLD = (
     'WORK="${WORK:-$ROOT/build/rootfs-work}"\n'
@@ -202,6 +210,11 @@ plus_dump_diag() {
         echo
         echo "--- guest tar log (full) ---"
         cat "${WORK}/guest-tar.log" 2>/dev/null || echo "(none)"
+        echo
+        echo "--- stage listing ---"
+        ls -la "$WORK/stage" 2>&1 | head -40
+        echo "--- stage/node_modules (top entries) ---"
+        ls "$WORK/stage/node_modules" 2>/dev/null | head -30 || echo "(none)"
         echo
         echo "--- rootfs-work listing ---"
         ls -la "$WORK" 2>&1
@@ -243,10 +256,10 @@ PATCHES = [
         ("DSHTTSCapability installOn", "    [DSHActivityCapability installOn:bridge];", PLUS_INSTALLS, "boot: plus installOn calls"),
     ]),
     (ROOTFS_SH, [
-        ("PLUS_DIAG_LOG", WORK_OUT_OLD, DIAG_BLOCK, "rootfs: diagnostic trap + tee"),
-        ("guest-out.log", ISH_OLD, ISH_NEW, "rootfs: tee guest phase output"),
-        ("guest-tar.log", TAR_OLD, TAR_NEW, "rootfs: tee guest tar output"),
-        ("host-npm.log", NPM_OLD, NPM_NEW, "rootfs: tee npm staging output"),
+        ("PLUS_DIAG_LOG", WORK_OUT_OLD, DIAG_BLOCK, "rootfs: diagnostic trap"),
+        ('tee "${WORK}/guest-out.log"', ISH_OLD, ISH_NEW, "rootfs: tee guest phase output"),
+        ('tee "${WORK}/guest-tar.log"', TAR_OLD, TAR_NEW, "rootfs: tee guest tar output"),
+        ('tee "${WORK}/host-npm.log"', NPM_OLD, NPM_NEW, "rootfs: tee npm staging output"),
         ("DSH_KEEP_TOOLCHAIN", TOOLCHAIN_OLD, TOOLCHAIN_NEW, "rootfs: keep coding toolchain switch"),
         ("agentic.patch.yml", AGENTIC_OLD, AGENTIC_NEW, "rootfs: install agentic profile"),
     ]),
