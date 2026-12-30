@@ -2,7 +2,10 @@
 # in the web editor (bot/API edits to workflow files are blocked by GitHub).
 # Hardening included vs the current workflow: `needs: ipa` on simulator-smoke,
 # so only ONE macOS runner is requested at a time (workaround for GitHub's
-# macOS arm64 capacity crunch). Pushing this docs copy also re-triggers CI.
+# macOS arm64 capacity crunch), and libarchive is installed by the workflow
+# itself (iSH only builds the fakefsify tool when libarchive is present —
+# assemble.sh also bootstraps it, this makes the intent explicit). Pushing
+# this docs copy also re-triggers CI.
 
 name: Build unsigned IPA
 
@@ -30,9 +33,9 @@ jobs:
       - name: Check out DSHIOS-Plus
         uses: actions/checkout@v4
 
-      - name: Install emulator toolchain (lld, meson, ninja) + xcodeproj gem
+      - name: Install emulator toolchain (lld, meson, ninja, libarchive) + xcodeproj gem
         run: |
-          brew install lld meson ninja
+          brew install lld meson ninja libarchive
           gem install xcodeproj --no-document
           echo "/opt/homebrew/opt/lld/bin" >> "$GITHUB_PATH"
 
@@ -115,9 +118,9 @@ jobs:
       - name: Check out DSHIOS-Plus
         uses: actions/checkout@v4
 
-      - name: Install emulator toolchain (lld, meson, ninja) + xcodeproj gem
+      - name: Install emulator toolchain (lld, meson, ninja, libarchive) + xcodeproj gem
         run: |
-          brew install lld meson ninja
+          brew install lld meson ninja libarchive
           gem install xcodeproj --no-document
           echo "/opt/homebrew/opt/lld/bin" >> "$GITHUB_PATH"
 
