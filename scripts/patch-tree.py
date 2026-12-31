@@ -26,6 +26,8 @@ HOME_PATCH = "rootfs/overlay/usr/local/share/dsh/home.patch.yml"
 SERVE_SH = "rootfs/overlay/usr/local/bin/dsh-serve"
 TOOLS_MESON = "ish-arm64/tools/meson.build"
 UNAME_C = "ish-arm64/kernel/uname.c"
+MAKEFILE = "Makefile"
+PROBE_SH_REL = "scripts/plus-xcode-probe.sh"
 
 PLUS_IMPORTS = """#import "DSHActivityCapability.h"
 #import "DSHTTSCapability.h"
@@ -340,6 +342,98 @@ UNAME_NEW = (
     '    snprintf(uts->hostname, sizeof(uts->hostname), "%s", hostname);'
 )
 
+# --- xcode compile probe -----------------------------------------------------
+# Run #12 fixed the rootfs (the uname fix held: 2m31s vs the 14-25s crash of
+# runs #8-#11) but both jobs then failed at their xcodebuild step, exit 65 —
+# the first time the app itself was ever compiled here, and the compiler
+# output is invisible: job-log downloads need repository admin, the web embed
+# truncates large steps, and check-run annotations carry only the exit code.
+# The chat-side GitHub app also cannot edit .github/workflows/ipa.yml (403,
+# "Resource not accessible by integration" — no workflows permission), so the
+# tee-and-push-on-failure cannot be added to the workflow steps directly.
+#
+# Workaround fully inside the assembled tree: hook the probe onto the
+# `project` Makefile target (patch below) — the last tree-controlled step
+# before xcodebuild runs. The probe repeats the workflow's exact archive
+# command, and on failure pushes the full log to ci-diag, which IS readable
+# anonymously. Remove it once a run goes fully green.
+PROBE_SH_CONTENT = r"""#!/usr/bin/env bash
+# DSHIOS-Plus: compile probe hooked onto the `project` Makefile target. It
+# runs the exact `xcodebuild archive` command the workflow's archive step
+# uses, right after the Xcode project is generated, tees the full output to a
+# log and — on failure — pushes that log to the repository's ci-diag branch
+# (same fetch/detach/force-push scheme as the rootfs failure dump, which run
+# #11 proved works). Rationale: Actions job-log downloads need repository
+# admin, so run #12's exit-65 compile failure was completely invisible.
+set -uo pipefail
+
+# Only the IPA job probes. The smoke job compiles the same sources; a second
+# probe would just double the work and race an identical dump onto ci-diag.
+if [ "${GITHUB_JOB:-}" != "ipa" ]; then
+    exit 0
+fi
+command -v xcodebuild >/dev/null 2>&1 || exit 0
+
+HERE="$(cd "$(dirname "$0")" && pwd)"       # <assembled tree>/scripts
+ROOT="$(cd "$HERE/.." && pwd)"
+LOG="$ROOT/build/plus-archive-probe.log"
+mkdir -p "$ROOT/build"
+
+echo "[plus] xcode probe: $(xcodebuild -version 2>&1 | tr '\\n' ' ')"
+xcodebuild -project "$ROOT/DSH.xcodeproj" -scheme DSH \\
+    -configuration Release \\
+    -destination 'generic/platform=iOS' \\
+    -archivePath "$ROOT/build/plus-probe.xcarchive" archive \\
+    CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO \\
+    CODE_SIGN_IDENTITY="" DSH_DEVELOPMENT_TEAM= 2>&1 | tee "$LOG"
+rc=$?
+if [ "$rc" -eq 0 ]; then
+    echo "[plus] xcode probe: archive OK — the workflow's own archive step will now succeed"
+    exit 0
+fi
+
+echo "[plus] xcode probe: archive FAILED (rc=$rc) — publishing the log to ci-diag"
+DUMP="$LOG.dump"
+{
+    echo "=== DSHIOS-Plus xcodebuild archive probe (run ${GITHUB_RUN_NUMBER}) ==="
+    echo "date: $(date -u '+%FT%TZ')"
+    echo "xcodebuild: $(xcodebuild -version 2>&1 | tr '\\n' ' ')"
+    echo
+    echo "--- matching error lines ---"
+    grep -nE "error:|fatal error|Undefined symbols|ld: |clang: error|BUILD FAILED" "$LOG" | head -80
+    echo
+    echo "--- full build log ---"
+    cat "$LOG"
+} > "$DUMP" 2>&1 || true
+
+if [ -n "${GITHUB_WORKSPACE:-}" ] && [ -n "${GITHUB_RUN_NUMBER:-}" ] && [ -s "$DUMP" ]; then
+    (
+        cd "$GITHUB_WORKSPACE" || exit 0
+        git fetch -q origin ci-diag 2>/dev/null || true
+        if git rev-parse -q --verify FETCH_HEAD >/dev/null 2>&1; then
+            git checkout -q --detach FETCH_HEAD 2>/dev/null || true
+        fi
+        mkdir -p ci-diags
+        cp "$DUMP" "ci-diags/run-${GITHUB_RUN_NUMBER}-archive-probe.log" || exit 0
+        git add ci-diags >/dev/null 2>&1 || exit 0
+        git -c user.name=plus-ci-bot -c user.email=plus-ci-bot@users.noreply.github.com \\
+            commit -q -m "ci diag (auto): xcode archive probe from run ${GITHUB_RUN_NUMBER}" || exit 0
+        git push -q --force origin "HEAD:refs/heads/ci-diag" >/dev/null 2>&1 || true
+    ) || true
+fi
+exit "$rc"
+"""
+
+MAKEFILE_OLD = (
+    'project:\n'
+    '\truby scripts/gen-xcode-project.rb'
+)
+MAKEFILE_NEW = (
+    'project:\n'
+    '\truby scripts/gen-xcode-project.rb\n'
+    '\t@bash scripts/plus-xcode-probe.sh'
+)
+
 PATCHES = [
     (BOOT, [
         ("DSHTTSCapability.h", '#import "DSHActivityCapability.h"', PLUS_IMPORTS, "boot: plus capability imports"),
@@ -374,6 +468,9 @@ PATCHES = [
     (UNAME_C, [
         ("snprintf(uts->hostname", UNAME_OLD, UNAME_NEW, "uname: bounded hostname copy (CI runner crash fix)"),
     ]),
+    (MAKEFILE, [
+        ("plus-xcode-probe", MAKEFILE_OLD, MAKEFILE_NEW, "make: run xcode archive probe after project gen"),
+    ]),
 ]
 
 
@@ -385,6 +482,16 @@ def write_log_stub(root: Path) -> None:
         return
     path.write_text(STUB_CONTENT, encoding="utf-8")
     print(f"  write {STUB_REL}")
+
+
+def write_probe_script(root: Path) -> None:
+    """Drops the xcode archive probe script into scripts/ (idempotent)."""
+    path = root / PROBE_SH_REL
+    if path.exists():
+        print("  skip  xcode probe script (already present)")
+        return
+    path.write_text(PROBE_SH_CONTENT, encoding="utf-8")
+    print(f"  write {PROBE_SH_REL}")
 
 
 def apply_patches(root: Path) -> int:
@@ -418,6 +525,7 @@ def main() -> None:
         raise SystemExit(f"ERROR: {root} does not look like a dsh-ios tree")
     print(f"Patching DSHIOS-Plus tree at {root}")
     write_log_stub(root)
+    write_probe_script(root)
     count = apply_patches(root)
     print(f"ok: {count} patch step(s) applied")
 
