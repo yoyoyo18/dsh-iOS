@@ -25,6 +25,7 @@ XCCONFIG = "app/AppDSH.xcconfig"
 HOME_PATCH = "rootfs/overlay/usr/local/share/dsh/home.patch.yml"
 SERVE_SH = "rootfs/overlay/usr/local/bin/dsh-serve"
 TOOLS_MESON = "ish-arm64/tools/meson.build"
+UNAME_C = "ish-arm64/kernel/uname.c"
 
 PLUS_IMPORTS = """#import "DSHActivityCapability.h"
 #import "DSHTTSCapability.h"
@@ -314,6 +315,31 @@ APK3_NEW = (
     'libpkg_retry'
 )
 
+# THE root cause of runs #8/#9/#10/#11: do_uname() copies the HOST hostname
+# into the guest uname struct with an unbounded strcpy. GitHub CI runners
+# have 67-68-char hostnames while the guest field is UNAME_LENGTH=65 bytes,
+# so macOS _FORTIFY_SOURCE aborts iSH (signal 5, __chk_fail_overflow) the
+# moment any guest process calls uname() — i.e. a few seconds into guest
+# phase 1, right after npm staging. Upstream never sees this (the author's
+# Mac has a short hostname, and upstream ships no CI). The run-11 dump
+# finally caught it: HOST CRASH signal 5, backtrace through sys_uname.
+# Bounded copy; a truncated guest hostname is harmless for apk/npm/node.
+UNAME_OLD = (
+    '    memset(uts, 0, sizeof(struct uname));\n'
+    '    strcpy(uts->system, "Linux");\n'
+    '    strcpy(uts->hostname, hostname);'
+)
+UNAME_NEW = (
+    '    memset(uts, 0, sizeof(struct uname));\n'
+    '    strcpy(uts->system, "Linux");\n'
+    '    // DSHIOS-Plus: GitHub CI runners have hostnames (67+ chars) longer\n'
+    '    // than the 65-byte UNAME_LENGTH field, so this strcpy overflowed and\n'
+    '    // macOS _FORTIFY_SOURCE aborted iSH (signal 5, __chk_fail_overflow in\n'
+    '    // sys_uname) the moment a guest process called uname() — every CI\n'
+    '    // rootfs build died here (runs #8-#11). Bounded copy.\n'
+    '    snprintf(uts->hostname, sizeof(uts->hostname), "%s", hostname);'
+)
+
 PATCHES = [
     (BOOT, [
         ("DSHTTSCapability.h", '#import "DSHActivityCapability.h"', PLUS_IMPORTS, "boot: plus capability imports"),
@@ -344,6 +370,9 @@ PATCHES = [
     ]),
     (TOOLS_MESON, [
         ("plus-log-stub", FAKEFSIFY_OLD, FAKEFSIFY_NEW, "tools: linkable fakefsify (log stub)"),
+    ]),
+    (UNAME_C, [
+        ("snprintf(uts->hostname", UNAME_OLD, UNAME_NEW, "uname: bounded hostname copy (CI runner crash fix)"),
     ]),
 ]
 
