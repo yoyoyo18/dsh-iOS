@@ -357,14 +357,29 @@ UNAME_NEW = (
 # before xcodebuild runs. The probe repeats the workflow's exact archive
 # command, and on failure pushes the full log to ci-diag, which IS readable
 # anonymously. Remove it once a run goes fully green.
+#
+# Run #14 lesson: the first probe push DOUBLED every backslash in this
+# script, which silently turned its line continuations into command
+# boundaries — the archive never ran, the tail of the "pipeline" was plain
+# variable assignments piping an empty stream into tee, rc came back 0 and
+# the probe "succeeded" in 6s while the real archive step still failed at
+# 51s. The script below is therefore written with NO backslash characters
+# at all (one long command line instead of continuations), and it refuses
+# to report success unless the log carries xcodebuild's invocation banner.
 PROBE_SH_CONTENT = r"""#!/usr/bin/env bash
 # DSHIOS-Plus: compile probe hooked onto the `project` Makefile target. It
 # runs the exact `xcodebuild archive` command the workflow's archive step
 # uses, right after the Xcode project is generated, tees the full output to a
-# log and — on failure — pushes that log to the repository's ci-diag branch
+# log and, on failure, pushes that log to the repository's ci-diag branch
 # (same fetch/detach/force-push scheme as the rootfs failure dump, which run
 # #11 proved works). Rationale: Actions job-log downloads need repository
 # admin, so run #12's exit-65 compile failure was completely invisible.
+#
+# Deliberately contains NO backslash characters: this text travels through
+# several content encodings, and a doubled backslash silently turned the
+# line continuations into command boundaries in run #14 — the archive never
+# ran, rc came back 0, and the probe "succeeded" while hiding the failure.
+# One command per line everywhere, plus an invocation-banner sanity check.
 set -uo pipefail
 
 # Only the IPA job probes. The smoke job compiles the same sources; a second
@@ -374,19 +389,25 @@ if [ "${GITHUB_JOB:-}" != "ipa" ]; then
 fi
 command -v xcodebuild >/dev/null 2>&1 || exit 0
 
-HERE="$(cd "$(dirname "$0")" && pwd)"       # <assembled tree>/scripts
+HERE="$(cd "$(dirname "$0")" && pwd)"
 ROOT="$(cd "$HERE/.." && pwd)"
 LOG="$ROOT/build/plus-archive-probe.log"
 mkdir -p "$ROOT/build"
 
-echo "[plus] xcode probe: $(xcodebuild -version 2>&1 | tr '\\n' ' ')"
-xcodebuild -project "$ROOT/DSH.xcodeproj" -scheme DSH \\
-    -configuration Release \\
-    -destination 'generic/platform=iOS' \\
-    -archivePath "$ROOT/build/plus-probe.xcarchive" archive \\
-    CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO \\
-    CODE_SIGN_IDENTITY="" DSH_DEVELOPMENT_TEAM= 2>&1 | tee "$LOG"
+xcodebuild -version > "$LOG" 2>&1 || true
+echo "[plus] xcode probe: starting archive (version banner in $LOG)"
+
+xcodebuild -project "$ROOT/DSH.xcodeproj" -scheme DSH -configuration Release -destination 'generic/platform=iOS' -archivePath "$ROOT/build/plus-probe.xcarchive" archive CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" DSH_DEVELOPMENT_TEAM= 2>&1 | tee -a "$LOG"
 rc=$?
+
+# Sanity gate: xcodebuild always opens its log with "Command line invocation".
+# If this banner is missing, the command never ran (probe text mangled in
+# transit, like run #14) and any conclusion would be wrong — fail loudly.
+if ! grep -q "Command line invocation" "$LOG"; then
+    echo "[plus] xcode probe: SANITY CHECK FAILED — no invocation banner in the log; the archive command never ran. Not publishing a dump."
+    exit 1
+fi
+
 if [ "$rc" -eq 0 ]; then
     echo "[plus] xcode probe: archive OK — the workflow's own archive step will now succeed"
     exit 0
@@ -395,9 +416,10 @@ fi
 echo "[plus] xcode probe: archive FAILED (rc=$rc) — publishing the log to ci-diag"
 DUMP="$LOG.dump"
 {
-    echo "=== DSHIOS-Plus xcodebuild archive probe (run ${GITHUB_RUN_NUMBER}) ==="
+    echo "=== DSHIOS-Plus xcodebuild archive probe (run ${GITHUB_RUN_NUMBER:-}) ==="
     echo "date: $(date -u '+%FT%TZ')"
-    echo "xcodebuild: $(xcodebuild -version 2>&1 | tr '\\n' ' ')"
+    echo "xcodebuild version:"
+    xcodebuild -version 2>&1
     echo
     echo "--- matching error lines ---"
     grep -nE "error:|fatal error|Undefined symbols|ld: |clang: error|BUILD FAILED" "$LOG" | head -80
@@ -416,8 +438,7 @@ if [ -n "${GITHUB_WORKSPACE:-}" ] && [ -n "${GITHUB_RUN_NUMBER:-}" ] && [ -s "$D
         mkdir -p ci-diags
         cp "$DUMP" "ci-diags/run-${GITHUB_RUN_NUMBER}-archive-probe.log" || exit 0
         git add ci-diags >/dev/null 2>&1 || exit 0
-        git -c user.name=plus-ci-bot -c user.email=plus-ci-bot@users.noreply.github.com \\
-            commit -q -m "ci diag (auto): xcode archive probe from run ${GITHUB_RUN_NUMBER}" || exit 0
+        git -c user.name=plus-ci-bot -c user.email=plus-ci-bot@users.noreply.github.com commit -q -m "ci diag (auto): xcode archive probe from run ${GITHUB_RUN_NUMBER}" || exit 0
         git push -q --force origin "HEAD:refs/heads/ci-diag" >/dev/null 2>&1 || true
     ) || true
 fi
