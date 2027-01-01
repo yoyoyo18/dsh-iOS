@@ -51,14 +51,14 @@ static const NSTimeInterval kResourceTimeout = 120;
         __block NSURLResponse *response = nil;
         __block NSError *error = nil;
         dispatch_semaphore_t done = dispatch_semaphore_create(0);
-        [[NSURLSession sessionWithConfiguration:configuration]
+        [[[NSURLSession sessionWithConfiguration:configuration]
              dataTaskWithURL:url
            completionHandler:^(NSData *received, NSURLResponse *receivedResponse, NSError *receivedError) {
             data = received;
             response = receivedResponse;
             error = receivedError;
             dispatch_semaphore_signal(done);
-        } resume];
+        }] resume];
         if (dispatch_semaphore_wait(done, dispatch_time(DISPATCH_TIME_NOW,
                                     (int64_t) (kResourceTimeout * NSEC_PER_SEC))) != 0)
             return [DSHHostBridgeResponse errorWithStatus:504 code:@"timeout"

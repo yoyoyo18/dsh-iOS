@@ -30,7 +30,7 @@ static NSString *SanitizeFileName(NSString *raw) {
     for (NSUInteger i = 0; i < raw.length && out.length < 120; i++) {
         unichar c = [raw characterAtIndex:i];
         NSString *ch = [NSString stringWithCharacters:&c length:1];
-        if (c == '/' || c == '\\' || c == ':' || c < 32)
+        if (c == '/' || c == 92 || c == ':' || c < 32) // 92 is the backslash
             [out appendString:@"-"];
         else if ([allowed characterIsMember:c])
             [out appendString:ch];
@@ -75,14 +75,14 @@ static NSString *SanitizeFileName(NSString *raw) {
         __block NSURLResponse *response = nil;
         __block NSError *error = nil;
         dispatch_semaphore_t done = dispatch_semaphore_create(0);
-        [[NSURLSession sessionWithConfiguration:configuration]
+        [[[NSURLSession sessionWithConfiguration:configuration]
              dataTaskWithURL:url
            completionHandler:^(NSData *received, NSURLResponse *receivedResponse, NSError *receivedError) {
             data = received;
             response = receivedResponse;
             error = receivedError;
             dispatch_semaphore_signal(done);
-        } resume];
+        }] resume];
         if (dispatch_semaphore_wait(done, dispatch_time(DISPATCH_TIME_NOW,
                                     (int64_t) (kResourceTimeout * NSEC_PER_SEC))) != 0)
             return [DSHHostBridgeResponse errorWithStatus:504 code:@"timeout"
@@ -127,7 +127,8 @@ static NSString *SanitizeFileName(NSString *raw) {
                                        NSMaxRange(filenameRange)];
                 candidate = [candidate componentsSeparatedByString:@";"].firstObject ?: @"";
                 candidate = [candidate stringByTrimmingCharactersInSet:
-                             [NSCharacterSet characterSetWithCharactersInString:@"\" "]];
+                             [NSCharacterSet characterSetWithCharactersInString:
+                              [NSString stringWithFormat:@"%c ", 34]]]; // 34 is a double quote
                 if (candidate.length)
                     name = SanitizeFileName(candidate);
             }
